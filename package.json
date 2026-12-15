@@ -27,6 +27,7 @@
     "dmg": { "sign": false },
     "win": { "target": "nsis" },
     "nsis": { "oneClick": true, "perMachine": false, "runAfterFinish": false },
-    "linux": { "target": "deb", "category": "Utility", "executableName": "probox-local-service" }
+    "linux": { "target": "deb", "category": "Utility", "executableName": "probox-local-service" },
+    "deb": { "artifactName": "ProBox-Local-Service-${version}-linux-x64.${ext}" }
   }
 }
