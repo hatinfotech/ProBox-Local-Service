@@ -63,8 +63,6 @@ jobs:
       - run: uv lock --check --project engine
       - name: Build installer
         run: npm run package -- --${{ matrix.platform }} --${{ matrix.arch }}
-        env:
-          CSC_IDENTITY_AUTO_DISCOVERY: 'false'
       - name: Verify DMG contents
         if: runner.os == 'macOS'
         shell: bash
@@ -75,6 +73,7 @@ jobs:
           hdiutil verify "dist/$INSTALLER_NAME"
           hdiutil attach "dist/$INSTALLER_NAME" -nobrowse -readonly -mountpoint "$mountpoint"
           resources="$mountpoint/ProBox Local Service.app/Contents/Resources"
+          codesign --verify --deep --strict "$mountpoint/ProBox Local Service.app"
           test -f "$resources/engine/uv.lock"
           "$resources/bin/uv" --version
       - name: Verify Windows installer

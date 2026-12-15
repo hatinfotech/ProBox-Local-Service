@@ -114,7 +114,6 @@ def load_bge_m3():
     torch.set_num_threads(min(4, os.cpu_count() or 1))
     model = SentenceTransformer(
         MODEL, revision=REVISION, device="cpu", trust_remote_code=False,
-        model_kwargs={"use_safetensors": True},
     )
     model.max_seq_length = 128
     if model.get_embedding_dimension() != DIMENSION:
