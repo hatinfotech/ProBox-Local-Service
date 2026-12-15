@@ -1,0 +1,81 @@
+name: Publish verified installers
+on:
+  workflow_dispatch:
+    inputs:
+      build_run:
+        description: Successful Package installers run ID
+        required: true
+        type: string
+      tag:
+        description: Release tag
+        required: true
+        type: string
+
+permissions:
+  actions: read
+  contents: write
+
+concurrency:
+  group: installer-release-${{ inputs.tag }}
+
+jobs:
+  release:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      BUILD_RUN: ${{ inputs.build_run }}
+      RELEASE_TAG: ${{ inputs.tag }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Check source run and version
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ "$BUILD_RUN" =~ ^[0-9]+$ && "$RELEASE_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          test -f "release-notes/$RELEASE_TAG.md"
+          run=$(gh api "repos/$GH_REPO/actions/runs/$BUILD_RUN")
+          jq -e '.conclusion == "success" and .path == ".github/workflows/package.yml" and .head_branch == "main"' <<< "$run"
+          sha=$(jq -r .head_sha <<< "$run")
+          manifest=$(gh api --method GET "repos/$GH_REPO/contents/package.json" -f ref="$sha" --jq '.content' | base64 -d)
+          test "$(jq -r .version <<< "$manifest")" = "${RELEASE_TAG#v}"
+          echo "PACKAGE_COMMIT=$sha" >> "$GITHUB_ENV"
+      - uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ github.token }}
+          run-id: ${{ inputs.build_run }}
+          path: verified-artifacts
+      - name: Prepare release and verify downloads
+        shell: bash
+        run: |
+          set -euo pipefail
+          ver=${RELEASE_TAG#v}
+          mkdir upload
+          cp "verified-artifacts/mac-arm64/ProBox-Local-Service-$ver-mac-arm64.dmg" upload/
+          cp "verified-artifacts/mac-x64/ProBox-Local-Service-$ver-mac-x64.dmg" upload/
+          cp "verified-artifacts/win-x64/ProBox-Local-Service-$ver-win-x64.exe" upload/
+          cp "verified-artifacts/linux-x64/ProBox-Local-Service-$ver-linux-x64.deb" upload/
+          (cd upload && sha256sum -- *.dmg *.exe *.deb > SHA256SUMS && sha256sum --check SHA256SUMS)
+          gh release create "$RELEASE_TAG" --target "$PACKAGE_COMMIT" --draft \
+            --title "ProBox Local Service $ver (BGE-M3)" --notes-file "release-notes/$RELEASE_TAG.md" upload/*
+          gh api "repos/$GH_REPO/releases" --paginate > releases.json
+          python3 - <<'PY'
+          from hashlib import sha256
+          import json
+          import os
+          from pathlib import Path
+
+          expected = {}
+          for path in Path("upload").iterdir():
+              with path.open("rb") as stream:
+                  expected[path.name] = (path.stat().st_size, "sha256:" + sha256(stream.read()).hexdigest())
+          releases = json.loads(Path("releases.json").read_text())
+          release = next(item for item in releases if item["tag_name"] == os.environ["RELEASE_TAG"])
+          uploaded = {asset["name"]: (asset["size"], asset["digest"]) for asset in release["assets"]
+                      if asset["state"] == "uploaded"}
+          assert release["draft"] and uploaded == expected, "Uploaded assets do not match checked installers"
+          print(f"Verified {len(uploaded)} release assets")
+          PY
+          gh release edit "$RELEASE_TAG" --draft=false --latest
+          gh release view "$RELEASE_TAG" --json url,tagName,isDraft,assets
