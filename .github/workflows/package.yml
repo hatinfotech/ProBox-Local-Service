@@ -1,0 +1,108 @@
+name: Package installers
+on:
+  workflow_dispatch:
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: read
+
+jobs:
+  installers:
+    name: ${{ matrix.label }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - label: mac-arm64
+            os: macos-15
+            platform: mac
+            arch: arm64
+            extension: dmg
+          - label: mac-x64
+            os: macos-15-intel
+            platform: mac
+            arch: x64
+            extension: dmg
+          - label: win-x64
+            os: windows-2025
+            platform: win
+            arch: x64
+            extension: exe
+          - label: linux-x64
+            os: ubuntu-24.04
+            platform: linux
+            arch: x64
+            extension: deb
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - uses: astral-sh/setup-uv@v7
+        with:
+          version: '0.13.10'
+          enable-cache: false
+      - name: Stage uv and identify the artifact
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Path vendor
+          Copy-Item (Get-Command uv).Source -Destination vendor
+          $version = (Get-Content package.json | ConvertFrom-Json).version
+          if ($env:GITHUB_REF_TYPE -eq 'tag' -and $env:GITHUB_REF_NAME -ne "v$version") {
+            throw "Git tag must match package.json"
+          }
+          $platform = '${{ matrix.platform }}'
+          $name = "ProBox-Local-Service-$version-$platform-${{ matrix.arch }}.${{ matrix.extension }}"
+          "INSTALLER_NAME=$name" | Out-File -FilePath $env:GITHUB_ENV -Append
+      - run: npm ci
+      - run: npm test
+      - run: uv lock --check --project engine
+      - name: Build installer
+        run: npm run package -- --${{ matrix.platform }} --${{ matrix.arch }}
+        env:
+          CSC_IDENTITY_AUTO_DISCOVERY: 'false'
+      - name: Verify DMG contents
+        if: runner.os == 'macOS'
+        shell: bash
+        run: |
+          set -euo pipefail
+          mountpoint=$(mktemp -d)
+          trap 'hdiutil detach "$mountpoint" >/dev/null || true' EXIT
+          hdiutil verify "dist/$INSTALLER_NAME"
+          hdiutil attach "dist/$INSTALLER_NAME" -nobrowse -readonly -mountpoint "$mountpoint"
+          resources="$mountpoint/ProBox Local Service.app/Contents/Resources"
+          test -f "$resources/engine/uv.lock"
+          "$resources/bin/uv" --version
+      - name: Verify Windows installer
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $installer = Join-Path (Resolve-Path 'dist') $env:INSTALLER_NAME
+          $target = Join-Path $env:RUNNER_TEMP 'ProBoxInstallTest'
+          $installed = Start-Process -FilePath $installer -ArgumentList @('/S', "/D=$target") -Wait -PassThru
+          if ($installed.ExitCode -ne 0 -or !(Test-Path "$target\resources\engine\uv.lock")) {
+            throw "Windows installer failed ($($installed.ExitCode))"
+          }
+          & "$target\resources\bin\uv.exe" --version
+          if ($LASTEXITCODE -ne 0) { throw "Bundled uv failed" }
+      - name: Verify Debian package contents
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          set -euo pipefail
+          root=$(mktemp -d)
+          dpkg-deb --info "dist/$INSTALLER_NAME"
+          dpkg-deb -x "dist/$INSTALLER_NAME" "$root"
+          uv_bin=$(find "$root" -type f -path '*/resources/bin/uv' -print -quit)
+          test -n "$uv_bin"
+          test -f "$(dirname "$uv_bin")/../engine/uv.lock"
+          "$uv_bin" --version
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.label }}
+          path: dist/${{ env.INSTALLER_NAME }}
+          if-no-files-found: error

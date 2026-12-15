@@ -1,0 +1,29 @@
+<!doctype html>
+<html lang="vi">
+<head>
+  <meta charset="utf-8">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>ProBox Local Service</title>
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <main>
+    <h1>ProBox Local Service</h1>
+    <p>Chạy embedding BGE-M3 trên máy này cho ProBox One.</p>
+    <form>
+      <label for="origins">Địa chỉ ProBox One</label>
+      <textarea id="origins" rows="3" required placeholder="https://cong-ty.probox.one" spellcheck="false"></textarea>
+      <p class="hint">Nhập mỗi địa chỉ trên một dòng. Có thể thu nhỏ cửa sổ để giữ dịch vụ chạy.</p>
+      <div class="actions">
+        <button type="submit">Khởi động AI Local</button>
+        <button id="stop" type="button" disabled>Dừng dịch vụ</button>
+        <button id="copy" type="button" disabled>Sao chép token</button>
+      </div>
+    </form>
+    <p id="status" role="status"></p>
+    <p>Khi trạng thái sẵn sàng, dán token vào ProBox One tại <strong>Hệ thống → Dịch vụ cục bộ</strong>.</p>
+  </main>
+  <script src="renderer.js"></script>
+</body>
+</html>
