@@ -1,8 +1,8 @@
 {
   "name": "probox-local-service",
   "productName": "ProBox Local Service",
-  "version": "0.1.0",
-  "description": "ProBox One companion for BGE-M3 embeddings on this computer",
+  "version": "0.2.0",
+  "description": "ProBox One companion for text and image embeddings on this computer",
   "author": "HAT InfoTech <hatinfotech@users.noreply.github.com>",
   "homepage": "https://github.com/hatinfotech/ProBox-Local-Service",
   "private": true,

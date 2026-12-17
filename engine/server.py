@@ -1,5 +1,6 @@
 import base64
 import hmac
+import io
 import json
 import os
 import re
@@ -17,7 +18,13 @@ MODEL = "BAAI/bge-m3"
 REVISION = "5617a9f61b028005a4858fdac845db406aefb181"
 DIMENSION = 1024
 MAX_BATCH = 128
-MAX_CHARS = 1000
+MAX_CHARS = 6000
+VISUAL_MODEL = "sentence-transformers/clip-ViT-B-32"
+VISUAL_REVISION = "327ab6726d33c0e22f920c83f2ff9e4bd38ca37f"
+VISUAL_TEXT_MODEL = "sentence-transformers/clip-ViT-B-32-multilingual-v1"
+VISUAL_TEXT_REVISION = "58edf8cada9e398793dca955574a48cbb7f18be2"
+VISUAL_DIMENSION = 512
+MAX_IMAGE_BYTES = 5 * 1024 * 1024
 
 
 class Normalization(BaseModel):
@@ -30,6 +37,10 @@ class EmbeddingRequest(BaseModel):
     encoding: Literal["base64", "float"] = "base64"
     input_type: Literal["query", "passage"] = "passage"
     normalize: Normalization = Field(default_factory=Normalization)
+
+
+class ImageEmbeddingRequest(BaseModel):
+    images: list[str] = Field(min_length=1, max_length=8)
 
 
 def normalize(text, options):
@@ -49,8 +60,9 @@ def normalize(text, options):
     return " ".join(text.split())
 
 
-def create_app(token, origins, load_model):
+def create_app(token, origins, load_model, load_visual=None, load_visual_text=None):
     lock = threading.Lock()
+    visual_models = {}
 
     @asynccontextmanager
     async def lifespan(app):
@@ -80,9 +92,55 @@ def create_app(token, origins, load_model):
     @app.get("/v1/info")
     def info(request: Request):
         authorize(request)
-        return {"model": MODEL, "dim": DIMENSION, "limits": {
+        return {"model": MODEL, "dim": DIMENSION, "product_text_version": 2, "limits": {
             "max_texts_per_request": MAX_BATCH, "max_text_chars": MAX_CHARS,
-        }}
+        }, "visual": {"model": VISUAL_MODEL, "revision": VISUAL_REVISION, "dim": VISUAL_DIMENSION,
+                      "available": load_visual is not None and load_visual_text is not None}}
+
+    def visual_encode(kind, inputs, loader):
+        if loader is None:
+            raise HTTPException(503, "Visual model unavailable")
+        if not lock.acquire(blocking=False):
+            raise HTTPException(503, "Model is busy")
+        try:
+            if kind not in visual_models:
+                visual_models[kind] = loader()
+            vectors = visual_models[kind].encode(
+                inputs, normalize_embeddings=True, show_progress_bar=False,
+            ).astype("<f4", copy=False)
+            if vectors.shape != (len(inputs), VISUAL_DIMENSION):
+                raise RuntimeError("Unexpected visual embedding dimension")
+            return {"model": VISUAL_MODEL, "revision": VISUAL_REVISION, "dim": VISUAL_DIMENSION,
+                    "vectors": [base64.b64encode(row.tobytes()).decode("ascii") for row in vectors]}
+        finally:
+            lock.release()
+
+    @app.post("/v1/embed-image")
+    def embed_image(request: Request, body: ImageEmbeddingRequest):
+        authorize(request)
+        from PIL import Image, UnidentifiedImageError
+        images = []
+        for encoded in body.images:
+            if len(encoded) > (MAX_IMAGE_BYTES + 2) // 3 * 4:
+                raise HTTPException(422, "Image too large")
+            try:
+                raw = base64.b64decode(encoded, validate=True)
+                if len(raw) > MAX_IMAGE_BYTES:
+                    raise ValueError("Image too large")
+                with Image.open(io.BytesIO(raw)) as image:
+                    if image.width * image.height > 16_000_000:
+                        raise ValueError("Image dimensions too large")
+                    images.append(image.convert("RGB"))
+            except (ValueError, OSError, UnidentifiedImageError, Image.DecompressionBombError):
+                raise HTTPException(422, "Invalid image")
+        return visual_encode("image", images, load_visual)
+
+    @app.post("/v1/embed-visual-text")
+    def embed_visual_text(request: Request, body: EmbeddingRequest):
+        authorize(request)
+        if len(body.texts) > 32 or any(not text.strip() or len(text) > 1000 for text in body.texts):
+            raise HTTPException(422, "Invalid text length")
+        return visual_encode("text", body.texts, load_visual_text)
 
     @app.post("/v1/embed")
     def embed(request: Request, body: EmbeddingRequest):
@@ -115,14 +173,25 @@ def load_bge_m3():
     model = SentenceTransformer(
         MODEL, revision=REVISION, device="cpu", trust_remote_code=False,
     )
-    model.max_seq_length = 128
+    model.max_seq_length = 512
     if model.get_embedding_dimension() != DIMENSION:
         raise RuntimeError("Unexpected BGE-M3 embedding dimension")
     return model
 
 
+def load_clip_image():
+    from sentence_transformers import SentenceTransformer
+    return SentenceTransformer(VISUAL_MODEL, revision=VISUAL_REVISION, device="cpu", trust_remote_code=False)
+
+
+def load_clip_text():
+    from sentence_transformers import SentenceTransformer
+    return SentenceTransformer(VISUAL_TEXT_MODEL, revision=VISUAL_TEXT_REVISION, device="cpu", trust_remote_code=False)
+
+
 if __name__ == "__main__":
     uvicorn.run(
-        create_app(os.environ["PROBOX_LOCAL_TOKEN"], json.loads(os.environ["PROBOX_LOCAL_ORIGINS"]), load_bge_m3),
+        create_app(os.environ["PROBOX_LOCAL_TOKEN"], json.loads(os.environ["PROBOX_LOCAL_ORIGINS"]),
+                   load_bge_m3, load_clip_image, load_clip_text),
         host="127.0.0.1", port=3002, access_log=False,
     )
